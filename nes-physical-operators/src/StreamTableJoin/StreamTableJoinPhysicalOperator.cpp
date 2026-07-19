@@ -1,0 +1,284 @@
+/*
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+#include <StreamTableJoin/StreamTableJoinPhysicalOperator.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <utility>
+
+#include <DataTypes/UnboundSchema.hpp>
+#include <Interface/NautilusBuffer.hpp>
+#include <Interface/PagedVector/PagedVectorRef.hpp>
+#include <Interface/RecordBuffer.hpp>
+#include <Runtime/AbstractBufferProvider.hpp>
+#include <Runtime/Execution/OperatorHandler.hpp>
+#include <Runtime/TupleBuffer.hpp>
+#include <StreamTableJoin/StreamTableJoinOperatorHandler.hpp>
+#include <Time/Timestamp.hpp>
+#include <Util/Common.hpp>
+#include <ExecutionContext.hpp>
+#include <function.hpp>
+
+namespace NES
+{
+
+namespace
+{
+void lockHandler(OperatorHandler* handler)
+{
+    dynamic_cast<StreamTableJoinOperatorHandler&>(*handler).lock();
+}
+
+void unlockHandler(OperatorHandler* handler)
+{
+    dynamic_cast<StreamTableJoinOperatorHandler&>(*handler).unlock();
+}
+
+TupleBuffer* getTableBuffer(OperatorHandler* handler, AbstractBufferProvider* bufferProvider, const uint64_t tupleSize)
+{
+    return dynamic_cast<StreamTableJoinOperatorHandler&>(*handler).getOrCreateTableBuffer(bufferProvider, tupleSize);
+}
+
+TupleBuffer* getPendingBuffer(OperatorHandler* handler, AbstractBufferProvider* bufferProvider, const uint64_t tupleSize)
+{
+    return dynamic_cast<StreamTableJoinOperatorHandler&>(*handler).getOrCreatePendingBuffer(bufferProvider, tupleSize);
+}
+}
+
+StreamTableJoinPhysicalOperator::StreamTableJoinPhysicalOperator(
+    const OperatorHandlerId operatorHandlerId,
+    PhysicalFunction joinFunction,
+    std::shared_ptr<TupleBufferRef> streamInputBufferRef,
+    std::shared_ptr<TupleBufferRef> tableInputBufferRef,
+    std::shared_ptr<PagedVectorTupleLayout> streamTupleLayout,
+    std::shared_ptr<PagedVectorTupleLayout> tableTupleLayout,
+    const OriginId outputOriginId)
+    : operatorHandlerId(operatorHandlerId)
+    , joinFunction(std::move(joinFunction))
+    , streamInputBufferRef(std::move(streamInputBufferRef))
+    , tableInputBufferRef(std::move(tableInputBufferRef))
+    , streamTupleLayout(std::move(streamTupleLayout))
+    , tableTupleLayout(std::move(tableTupleLayout))
+    , streamInputFields(this->streamInputBufferRef->getAllFieldNames())
+    , tableInputFields(this->tableInputBufferRef->getAllFieldNames())
+    , streamFields(getOrderedFieldNames(this->streamTupleLayout->getSchema()))
+    , tableFields(getOrderedFieldNames(this->tableTupleLayout->getSchema()))
+    , outputOriginId(outputOriginId)
+{
+}
+
+void StreamTableJoinPhysicalOperator::open(ExecutionContext& executionCtx, RecordBuffer& recordBuffer) const
+{
+    executionCtx.watermarkTs = nautilus::val<Timestamp>{Timestamp::INITIAL_VALUE};
+    executionCtx.originId = outputOriginId;
+    executionCtx.currentTs = recordBuffer.getCreatingTs();
+    executionCtx.chunkNumber = nautilus::val<ChunkNumber>{INITIAL_CHUNK_NUMBER};
+    executionCtx.lastChunk = true;
+
+    const auto handler = executionCtx.getGlobalOperatorHandler(operatorHandlerId);
+    const auto isTable = invoke(
+        +[](OperatorHandler* ptr, const OriginId originId)
+        { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).isTableOrigin(originId); },
+        handler,
+        recordBuffer.getOriginId());
+    executionCtx.sequenceNumber = nautilus::val<SequenceNumber>{invoke(
+        +[](OperatorHandler* ptr) { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).getNextOutputSequence().getRawValue(); },
+        handler)};
+
+    if (isTable)
+    {
+        openChild(executionCtx, recordBuffer);
+        const auto numberOfRecords = recordBuffer.getNumRecords();
+        for (nautilus::val<uint64_t> index = 0; index < numberOfRecords; ++index)
+        {
+            auto record = tableInputBufferRef->readRecord(tableInputFields, recordBuffer, index);
+            processTableRecord(executionCtx, record);
+        }
+    }
+    else
+    {
+        openChild(executionCtx, recordBuffer);
+        const auto numberOfRecords = recordBuffer.getNumRecords();
+        for (nautilus::val<uint64_t> index = 0; index < numberOfRecords; ++index)
+        {
+            auto record = streamInputBufferRef->readRecord(streamInputFields, recordBuffer, index);
+            processStreamRecord(executionCtx, record);
+        }
+    }
+}
+
+void StreamTableJoinPhysicalOperator::processTableRecord(ExecutionContext& executionCtx, Record& record) const
+{
+    const auto handler = executionCtx.getGlobalOperatorHandler(operatorHandlerId);
+    invoke(lockHandler, handler);
+    auto tableState = getTableState(executionCtx);
+    tableState.pushBack(record, executionCtx.pipelineMemoryProvider.bufferProvider);
+    invoke(unlockHandler, handler);
+}
+
+void StreamTableJoinPhysicalOperator::processStreamRecord(ExecutionContext& executionCtx, Record& record) const
+{
+    const auto handler = executionCtx.getGlobalOperatorHandler(operatorHandlerId);
+    invoke(lockHandler, handler);
+    const auto tableComplete
+        = invoke(+[](OperatorHandler* ptr) { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).isTableComplete(); }, handler);
+    if (tableComplete)
+    {
+        const auto tableState = getTableState(executionCtx);
+        invoke(unlockHandler, handler);
+        probeStreamRecord(executionCtx, tableState, record);
+        return;
+    }
+
+    const auto buffer = invoke(
+        getPendingBuffer,
+        handler,
+        executionCtx.pipelineMemoryProvider.bufferProvider,
+        nautilus::val<uint64_t>{getSizeInBytes(streamTupleLayout->getSchema())});
+    PagedVectorRef pendingState{BorrowedNautilusBuffer::from(buffer), streamTupleLayout};
+    pendingState.pushBack(record, executionCtx.pipelineMemoryProvider.bufferProvider);
+    invoke(unlockHandler, handler);
+}
+
+PagedVectorRef StreamTableJoinPhysicalOperator::getTableState(const ExecutionContext& executionCtx) const
+{
+    const auto handler = executionCtx.getGlobalOperatorHandler(operatorHandlerId);
+    const auto buffer = invoke(
+        getTableBuffer,
+        handler,
+        executionCtx.pipelineMemoryProvider.bufferProvider,
+        nautilus::val<uint64_t>{getSizeInBytes(tableTupleLayout->getSchema())});
+    return PagedVectorRef{BorrowedNautilusBuffer::from(buffer), tableTupleLayout};
+}
+
+void StreamTableJoinPhysicalOperator::probeStreamRecord(
+    ExecutionContext& executionCtx, const PagedVectorRef& tableState, const Record& streamRecord) const
+{
+    const auto numberOfTableRows = tableState.getNumberOfRecords();
+    for (nautilus::val<uint64_t> tableIndex = 0; tableIndex < numberOfTableRows; ++tableIndex)
+    {
+        auto tableRecord = tableState.at(tableIndex);
+        emitJoinedRecord(executionCtx, streamRecord, tableRecord);
+    }
+}
+
+void StreamTableJoinPhysicalOperator::emitJoinedRecord(
+    ExecutionContext& executionCtx, const Record& streamRecord, Record& tableRecord) const
+{
+    Record joinedRecord;
+    for (const auto& field : nautilus::static_iterable(streamFields))
+    {
+        joinedRecord.write(field, streamRecord.read(field));
+    }
+    for (const auto& field : nautilus::static_iterable(tableFields))
+    {
+        joinedRecord.write(field, tableRecord.read(field));
+    }
+
+    if (joinFunction.execute(joinedRecord, executionCtx.pipelineMemoryProvider.arena))
+    {
+        executeChild(executionCtx, joinedRecord);
+    }
+}
+
+void StreamTableJoinPhysicalOperator::releasePending(ExecutionContext& executionCtx) const
+{
+    const auto handler = executionCtx.getGlobalOperatorHandler(operatorHandlerId);
+    const auto buffer
+        = invoke(+[](OperatorHandler* ptr) { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).getPendingBuffer(); }, handler);
+    if (buffer == nullptr)
+    {
+        return;
+    }
+
+    {
+        const PagedVectorRef pendingState{BorrowedNautilusBuffer::from(buffer), streamTupleLayout};
+        const auto tableState = getTableState(executionCtx);
+        for (const auto streamRecord : pendingState)
+        {
+            probeStreamRecord(executionCtx, tableState, streamRecord);
+        }
+    }
+    invoke(+[](OperatorHandler* ptr) { dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).clearPendingBuffer(); }, handler);
+}
+
+void StreamTableJoinPhysicalOperator::close(ExecutionContext& executionCtx, RecordBuffer& recordBuffer) const
+{
+    const auto handler = executionCtx.getGlobalOperatorHandler(operatorHandlerId);
+    const auto isTable = invoke(
+        +[](OperatorHandler* ptr, const OriginId originId)
+        { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).isTableOrigin(originId); },
+        handler,
+        recordBuffer.getOriginId());
+
+    invoke(lockHandler, handler);
+    if (isTable)
+    {
+        const auto tableCompleted = invoke(
+            +[](OperatorHandler* ptr,
+                const Timestamp watermark,
+                const SequenceNumber sequenceNumber,
+                const ChunkNumber chunkNumber,
+                const bool lastChunk,
+                const OriginId originId)
+            {
+                return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).updateTableCompletion(
+                    watermark, SequenceData{sequenceNumber, chunkNumber, lastChunk}, originId);
+            },
+            handler,
+            recordBuffer.getWatermarkTs(),
+            recordBuffer.getSequenceNumber(),
+            recordBuffer.getChunkNumber(),
+            recordBuffer.isLastChunk(),
+            recordBuffer.getOriginId());
+        if (tableCompleted)
+        {
+            releasePending(executionCtx);
+        }
+    }
+    executionCtx.watermarkTs = nautilus::val<Timestamp>{invoke(
+        +[](OperatorHandler* ptr,
+            const Timestamp watermark,
+            const SequenceNumber sequenceNumber,
+            const ChunkNumber chunkNumber,
+            const bool lastChunk,
+            const OriginId originId)
+        {
+            return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr)
+                .updateOutputWatermark(watermark, SequenceData{sequenceNumber, chunkNumber, lastChunk}, originId)
+                .getRawValue();
+        },
+        handler,
+        recordBuffer.getWatermarkTs(),
+        recordBuffer.getSequenceNumber(),
+        recordBuffer.getChunkNumber(),
+        recordBuffer.isLastChunk(),
+        recordBuffer.getOriginId())};
+    invoke(unlockHandler, handler);
+    closeChild(executionCtx, recordBuffer);
+}
+
+std::optional<PhysicalOperator> StreamTableJoinPhysicalOperator::getChild() const
+{
+    return child;
+}
+
+void StreamTableJoinPhysicalOperator::setChild(PhysicalOperator newChild)
+{
+    child = std::move(newChild);
+}
+
+}

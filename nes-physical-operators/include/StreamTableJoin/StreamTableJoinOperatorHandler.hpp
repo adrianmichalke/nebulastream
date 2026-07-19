@@ -1,0 +1,77 @@
+/*
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+#include <Identifiers/Identifiers.hpp>
+#include <Runtime/Execution/OperatorHandler.hpp>
+#include <Runtime/TupleBuffer.hpp>
+#include <Sequencing/SequenceData.hpp>
+#include <Time/Timestamp.hpp>
+#include <Watermark/MultiOriginWatermarkProcessor.hpp>
+
+namespace NES
+{
+class AbstractBufferProvider;
+class PipelineExecutionContext;
+
+/// Shared state for the two input pipelines of a stream-table join.
+///
+/// State access is intentionally serialized in the first implementation. This
+/// makes insertion, watermark advancement and pending-row release one atomic
+/// operation. The state representation can later be replaced by partitioned
+/// hash indexes without changing the physical operators' protocol.
+class StreamTableJoinOperatorHandler final : public OperatorHandler
+{
+public:
+    StreamTableJoinOperatorHandler(std::vector<OriginId> tableOrigins, const std::vector<OriginId>& inputOrigins);
+    ~StreamTableJoinOperatorHandler() override;
+
+    void start(PipelineExecutionContext& pipelineExecutionContext) override;
+    void stop(QueryTerminationType terminationType, PipelineExecutionContext& pipelineExecutionContext) override;
+
+    void lock();
+    void unlock();
+
+    TupleBuffer* getOrCreateTableBuffer(AbstractBufferProvider* bufferProvider, uint64_t tupleSize);
+    TupleBuffer* getOrCreatePendingBuffer(AbstractBufferProvider* bufferProvider, uint64_t tupleSize);
+    [[nodiscard]] TupleBuffer* getPendingBuffer();
+    void clearPendingBuffer();
+
+    [[nodiscard]] bool updateTableCompletion(Timestamp watermark, SequenceData sequenceData, OriginId originId);
+    [[nodiscard]] Timestamp updateOutputWatermark(Timestamp watermark, SequenceData sequenceData, OriginId originId);
+    [[nodiscard]] bool isTableComplete() const;
+    [[nodiscard]] bool isTableOrigin(OriginId originId) const;
+    [[nodiscard]] SequenceNumber getNextOutputSequence();
+
+private:
+    [[nodiscard]] Timestamp inputWatermark(Timestamp watermark, OriginId originId) const;
+
+    std::recursive_mutex stateMutex;
+    std::optional<TupleBuffer> tableBuffer;
+    std::optional<TupleBuffer> pendingBuffer;
+    std::vector<OriginId> tableOrigins;
+    MultiOriginWatermarkProcessor tableWatermarks;
+    MultiOriginWatermarkProcessor outputWatermarks;
+    bool tableComplete{false};
+    std::atomic_uint64_t nextOutputSequence{SequenceNumber::INITIAL};
+};
+}

@@ -1200,6 +1200,20 @@ void AntlrSQLQueryPlanCreator::exitJoinRelation(AntlrSQLParser::JoinRelationCont
     {
         throw InvalidQuerySyntax("joinFunction is required but empty at {}", context->getText());
     }
+    if (context->TABLE() != nullptr)
+    {
+        if (helpers.top().joinType != JoinLogicalOperator::JoinType::INNER_JOIN)
+        {
+            throw InvalidQuerySyntax("Stream-table join currently supports only INNER JOIN");
+        }
+
+        const auto queryPlan
+            = LogicalPlanBuilder::addStreamTableJoin(leftQueryPlan, rightQueryPlan, helpers.top().joinKeyRelationHelper.at(0));
+        helpers.top().queryPlans.push_back(queryPlan);
+        AntlrSQLBaseListener::exitJoinRelation(context);
+        return;
+    }
+
     auto windowTypeOpt = helpers.top().windowType;
     if (!windowTypeOpt)
     {

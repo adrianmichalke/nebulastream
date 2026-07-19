@@ -1,0 +1,144 @@
+/*
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+#include <StreamTableJoin/StreamTableJoinOperatorHandler.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+
+#include <Interface/PagedVector/PagedVector.hpp>
+#include <Runtime/AbstractBufferProvider.hpp>
+#include <Runtime/QueryTerminationType.hpp>
+#include <Runtime/TupleBuffer.hpp>
+#include <ErrorHandling.hpp>
+#include <PipelineExecutionContext.hpp>
+
+namespace NES
+{
+
+StreamTableJoinOperatorHandler::StreamTableJoinOperatorHandler(
+    std::vector<OriginId> tableOrigins, const std::vector<OriginId>& inputOrigins)
+    : tableOrigins(std::move(tableOrigins)), tableWatermarks(this->tableOrigins), outputWatermarks(inputOrigins)
+{
+    PRECONDITION(!this->tableOrigins.empty(), "Stream-table join requires at least one table origin");
+}
+
+StreamTableJoinOperatorHandler::~StreamTableJoinOperatorHandler() = default;
+
+void StreamTableJoinOperatorHandler::start(PipelineExecutionContext&)
+{
+}
+
+void StreamTableJoinOperatorHandler::stop(QueryTerminationType, PipelineExecutionContext&)
+{
+}
+
+void StreamTableJoinOperatorHandler::lock()
+{
+    stateMutex.lock();
+}
+
+void StreamTableJoinOperatorHandler::unlock()
+{
+    stateMutex.unlock();
+}
+
+namespace
+{
+TupleBuffer createPagedVectorBuffer(AbstractBufferProvider& bufferProvider, const uint64_t tupleSize)
+{
+    auto buffer = bufferProvider.getUnpooledBuffer(PagedVector::getMainBufferSize());
+    if (!buffer.has_value())
+    {
+        throw BufferAllocationFailure("Could not allocate stream-table join state buffer");
+    }
+    PagedVector::init(buffer.value(), bufferProvider.getBufferSize(), tupleSize, false);
+    return std::move(buffer.value());
+}
+}
+
+TupleBuffer* StreamTableJoinOperatorHandler::getOrCreateTableBuffer(AbstractBufferProvider* bufferProvider, const uint64_t tupleSize)
+{
+    PRECONDITION(bufferProvider != nullptr, "Buffer provider must not be null");
+    if (!tableBuffer.has_value())
+    {
+        tableBuffer.emplace(createPagedVectorBuffer(*bufferProvider, tupleSize));
+    }
+    return &tableBuffer.value();
+}
+
+TupleBuffer* StreamTableJoinOperatorHandler::getOrCreatePendingBuffer(AbstractBufferProvider* bufferProvider, const uint64_t tupleSize)
+{
+    PRECONDITION(bufferProvider != nullptr, "Buffer provider must not be null");
+    if (!pendingBuffer.has_value())
+    {
+        pendingBuffer.emplace(createPagedVectorBuffer(*bufferProvider, tupleSize));
+    }
+    return &pendingBuffer.value();
+}
+
+TupleBuffer* StreamTableJoinOperatorHandler::getPendingBuffer()
+{
+    return pendingBuffer ? &pendingBuffer.value() : nullptr;
+}
+
+void StreamTableJoinOperatorHandler::clearPendingBuffer()
+{
+    pendingBuffer.reset();
+}
+
+bool StreamTableJoinOperatorHandler::updateTableCompletion(
+    const Timestamp watermark, const SequenceData sequenceData, const OriginId originId)
+{
+    if (tableComplete)
+    {
+        return false;
+    }
+    tableComplete = tableWatermarks.updateWatermark(inputWatermark(watermark, originId), sequenceData, originId)
+        == Timestamp{Timestamp::INFINITE_VALUE};
+    return tableComplete;
+}
+
+Timestamp
+StreamTableJoinOperatorHandler::updateOutputWatermark(const Timestamp watermark, const SequenceData sequenceData, const OriginId originId)
+{
+    return outputWatermarks.updateWatermark(inputWatermark(watermark, originId), sequenceData, originId);
+}
+
+bool StreamTableJoinOperatorHandler::isTableComplete() const
+{
+    return tableComplete;
+}
+
+bool StreamTableJoinOperatorHandler::isTableOrigin(const OriginId originId) const
+{
+    return std::ranges::contains(tableOrigins, originId);
+}
+
+Timestamp StreamTableJoinOperatorHandler::inputWatermark(const Timestamp watermark, const OriginId originId) const
+{
+    if (watermark == Timestamp{Timestamp::INVALID_VALUE} || (watermark != Timestamp{Timestamp::INFINITE_VALUE} && isTableOrigin(originId)))
+    {
+        return Timestamp{Timestamp::INITIAL_VALUE};
+    }
+    return watermark;
+}
+
+SequenceNumber StreamTableJoinOperatorHandler::getNextOutputSequence()
+{
+    return SequenceNumber{nextOutputSequence.fetch_add(1, std::memory_order_relaxed)};
+}
+
+}
