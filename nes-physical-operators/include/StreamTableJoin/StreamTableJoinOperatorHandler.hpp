@@ -14,7 +14,6 @@
 
 #pragma once
 
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -57,10 +56,12 @@ public:
     void clearPendingBuffer();
 
     [[nodiscard]] bool updateTableCompletion(Timestamp watermark, SequenceData sequenceData, OriginId originId);
-    [[nodiscard]] Timestamp updateOutputWatermark(Timestamp watermark, SequenceData sequenceData, OriginId originId);
+    [[nodiscard]] SequenceNumber
+    publishOutputWatermark(Timestamp watermark, SequenceData sequenceData, OriginId originId, SequenceNumber closingOutputSequence);
+    [[nodiscard]] Timestamp getPublishedOutputWatermark() const;
     [[nodiscard]] bool isTableComplete() const;
     [[nodiscard]] bool isTableOrigin(OriginId originId) const;
-    [[nodiscard]] SequenceNumber getNextOutputSequence();
+    [[nodiscard]] SequenceNumber reserveOutputSequence();
 
 private:
     [[nodiscard]] Timestamp inputWatermark(Timestamp watermark, OriginId originId) const;
@@ -72,6 +73,7 @@ private:
     MultiOriginWatermarkProcessor tableWatermarks;
     MultiOriginWatermarkProcessor outputWatermarks;
     bool tableComplete{false};
-    std::atomic_uint64_t nextOutputSequence{SequenceNumber::INITIAL};
+    uint64_t nextOutputSequence{SequenceNumber::INITIAL};
+    Timestamp publishedOutputWatermark{Timestamp::INITIAL_VALUE};
 };
 }

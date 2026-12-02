@@ -54,6 +54,10 @@ private:
     void probeStreamRecord(ExecutionContext& executionCtx, const PagedVectorRef& tableState, const Record& streamRecord) const;
     void emitJoinedRecord(ExecutionContext& executionCtx, const Record& streamRecord, Record& tableRecord) const;
     void releasePending(ExecutionContext& executionCtx) const;
+    void emitOutputWatermark(
+        const ExecutionContext& executionCtx,
+        const nautilus::val<SequenceNumber>& sequence,
+        const nautilus::val<Timestamp>& watermark) const;
 
     OperatorHandlerId operatorHandlerId;
     PhysicalFunction joinFunction;

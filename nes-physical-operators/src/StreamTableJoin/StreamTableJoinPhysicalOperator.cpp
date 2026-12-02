@@ -29,7 +29,9 @@
 #include <StreamTableJoin/StreamTableJoinOperatorHandler.hpp>
 #include <Time/Timestamp.hpp>
 #include <Util/Common.hpp>
+#include <Arena.hpp>
 #include <ExecutionContext.hpp>
+#include <OperatorState.hpp>
 #include <function.hpp>
 
 namespace NES
@@ -37,6 +39,18 @@ namespace NES
 
 namespace
 {
+struct StreamTableJoinOutputState final : OperatorState
+{
+    explicit StreamTableJoinOutputState(const nautilus::val<Timestamp>& watermark) : watermark(watermark) { }
+
+    const nautilus::val<Timestamp> watermark;
+};
+
+uint64_t getPublishedOutputWatermark(OperatorHandler* handler)
+{
+    return dynamic_cast<StreamTableJoinOperatorHandler&>(*handler).getPublishedOutputWatermark().getRawValue();
+}
+
 void lockHandler(OperatorHandler* handler)
 {
     dynamic_cast<StreamTableJoinOperatorHandler&>(*handler).lock();
@@ -83,7 +97,6 @@ StreamTableJoinPhysicalOperator::StreamTableJoinPhysicalOperator(
 
 void StreamTableJoinPhysicalOperator::open(ExecutionContext& executionCtx, RecordBuffer& recordBuffer) const
 {
-    executionCtx.watermarkTs = nautilus::val<Timestamp>{Timestamp::INITIAL_VALUE};
     executionCtx.originId = outputOriginId;
     executionCtx.currentTs = recordBuffer.getCreatingTs();
     executionCtx.chunkNumber = nautilus::val<ChunkNumber>{INITIAL_CHUNK_NUMBER};
@@ -95,9 +108,14 @@ void StreamTableJoinPhysicalOperator::open(ExecutionContext& executionCtx, Recor
         { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).isTableOrigin(originId); },
         handler,
         recordBuffer.getOriginId());
+    invoke(lockHandler, handler);
     executionCtx.sequenceNumber = nautilus::val<SequenceNumber>{invoke(
-        +[](OperatorHandler* ptr) { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).getNextOutputSequence().getRawValue(); },
+        +[](OperatorHandler* ptr) { return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr).reserveOutputSequence().getRawValue(); },
         handler)};
+    const nautilus::val<Timestamp> initialOutputWatermark{invoke(getPublishedOutputWatermark, handler)};
+    invoke(unlockHandler, handler);
+    executionCtx.watermarkTs = initialOutputWatermark;
+    executionCtx.setLocalOperatorState(id, std::make_unique<StreamTableJoinOutputState>(initialOutputWatermark));
 
     if (isTable)
     {
@@ -250,16 +268,18 @@ void StreamTableJoinPhysicalOperator::close(ExecutionContext& executionCtx, Reco
             releasePending(executionCtx);
         }
     }
-    executionCtx.watermarkTs = nautilus::val<Timestamp>{invoke(
+    const auto dataSequence = executionCtx.sequenceNumber;
+    const nautilus::val<SequenceNumber> watermarkSequence{invoke(
         +[](OperatorHandler* ptr,
             const Timestamp watermark,
             const SequenceNumber sequenceNumber,
             const ChunkNumber chunkNumber,
             const bool lastChunk,
-            const OriginId originId)
+            const OriginId originId,
+            const SequenceNumber dataSequence)
         {
             return dynamic_cast<StreamTableJoinOperatorHandler&>(*ptr)
-                .updateOutputWatermark(watermark, SequenceData{sequenceNumber, chunkNumber, lastChunk}, originId)
+                .publishOutputWatermark(watermark, SequenceData{sequenceNumber, chunkNumber, lastChunk}, originId, dataSequence)
                 .getRawValue();
         },
         handler,
@@ -267,9 +287,46 @@ void StreamTableJoinPhysicalOperator::close(ExecutionContext& executionCtx, Reco
         recordBuffer.getSequenceNumber(),
         recordBuffer.getChunkNumber(),
         recordBuffer.isLastChunk(),
-        recordBuffer.getOriginId())};
+        recordBuffer.getOriginId(),
+        dataSequence)};
+    const nautilus::val<Timestamp> publishedWatermark{invoke(getPublishedOutputWatermark, handler)};
     invoke(unlockHandler, handler);
+
+    const auto* const outputState = dynamic_cast<StreamTableJoinOutputState*>(executionCtx.getLocalState(id));
+    executionCtx.watermarkTs = outputState->watermark;
+    if (watermarkSequence == dataSequence)
+    {
+        executionCtx.watermarkTs = publishedWatermark;
+    }
     closeChild(executionCtx, recordBuffer);
+    if (watermarkSequence != dataSequence && watermarkSequence != nautilus::val<SequenceNumber>{INVALID_SEQ_NUMBER})
+    {
+        emitOutputWatermark(executionCtx, watermarkSequence, publishedWatermark);
+    }
+}
+
+void StreamTableJoinPhysicalOperator::emitOutputWatermark(
+    const ExecutionContext& executionCtx, const nautilus::val<SequenceNumber>& sequence, const nautilus::val<Timestamp>& watermark) const
+{
+    ExecutionContext watermarkCtx{executionCtx.pipelineContext, executionCtx.pipelineMemoryProvider.arena.getArena()};
+    watermarkCtx.originId = outputOriginId;
+    watermarkCtx.currentTs = executionCtx.currentTs;
+    watermarkCtx.sequenceNumber = sequence;
+    watermarkCtx.chunkNumber = nautilus::val<ChunkNumber>{INITIAL_CHUNK_NUMBER};
+    watermarkCtx.watermarkTs = watermark;
+
+    RecordBuffer watermarkBuffer{watermarkCtx.allocateBuffer()};
+    watermarkBuffer.setNumRecords(0);
+    watermarkBuffer.setOriginId(watermarkCtx.originId);
+    watermarkBuffer.setCreationTs(watermarkCtx.currentTs);
+    watermarkBuffer.setSequenceNumber(sequence);
+    watermarkBuffer.setChunkNumber(watermarkCtx.chunkNumber);
+    watermarkBuffer.setLastChunk(true);
+    watermarkBuffer.setWatermarkTs(watermark);
+
+    openChild(watermarkCtx, watermarkBuffer);
+    watermarkCtx.watermarkTs = watermark;
+    closeChild(watermarkCtx, watermarkBuffer);
 }
 
 std::optional<PhysicalOperator> StreamTableJoinPhysicalOperator::getChild() const

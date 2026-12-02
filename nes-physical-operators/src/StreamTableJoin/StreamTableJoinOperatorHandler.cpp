@@ -111,10 +111,26 @@ bool StreamTableJoinOperatorHandler::updateTableCompletion(
     return tableComplete;
 }
 
-Timestamp
-StreamTableJoinOperatorHandler::updateOutputWatermark(const Timestamp watermark, const SequenceData sequenceData, const OriginId originId)
+SequenceNumber StreamTableJoinOperatorHandler::publishOutputWatermark(
+    const Timestamp watermark, const SequenceData sequenceData, const OriginId originId, const SequenceNumber closingOutputSequence)
 {
-    return outputWatermarks.updateWatermark(inputWatermark(watermark, originId), sequenceData, originId);
+    const auto candidate = outputWatermarks.updateWatermark(inputWatermark(watermark, originId), sequenceData, originId);
+    if (candidate <= publishedOutputWatermark)
+    {
+        return INVALID_SEQ_NUMBER;
+    }
+
+    publishedOutputWatermark = candidate;
+    if (closingOutputSequence.getRawValue() + 1 == nextOutputSequence)
+    {
+        return closingOutputSequence;
+    }
+    return reserveOutputSequence();
+}
+
+Timestamp StreamTableJoinOperatorHandler::getPublishedOutputWatermark() const
+{
+    return publishedOutputWatermark;
 }
 
 bool StreamTableJoinOperatorHandler::isTableComplete() const
@@ -136,9 +152,9 @@ Timestamp StreamTableJoinOperatorHandler::inputWatermark(const Timestamp waterma
     return watermark;
 }
 
-SequenceNumber StreamTableJoinOperatorHandler::getNextOutputSequence()
+SequenceNumber StreamTableJoinOperatorHandler::reserveOutputSequence()
 {
-    return SequenceNumber{nextOutputSequence.fetch_add(1, std::memory_order_relaxed)};
+    return SequenceNumber{nextOutputSequence++};
 }
 
 }

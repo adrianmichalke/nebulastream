@@ -32,11 +32,16 @@
 #include <utility>
 #include <vector>
 #include <DataTypes/DataType.hpp>
+#include <DataTypes/VarVal.hpp>
+#include <Functions/ConstantValuePhysicalFunction.hpp>
 #include <Identifiers/Identifiers.hpp>
 #include <Identifiers/NESStrongType.hpp>
 #include <Interface/BufferRef/LowerSchemaProvider.hpp>
 #include <Interface/BufferRef/RowTupleBufferRef.hpp>
+#include <Interface/BufferRef/TupleBufferRef.hpp>
 #include <Interface/NautilusBuffer.hpp>
+#include <Interface/PagedVector/PagedVectorRef.hpp>
+#include <Interface/Record.hpp>
 #include <Interface/RecordBuffer.hpp>
 #include <Runtime/AbstractBufferProvider.hpp>
 #include <Runtime/Allocator/NesDefaultMemoryAllocator.hpp>
@@ -44,9 +49,13 @@
 #include <Runtime/Execution/OperatorHandler.hpp>
 #include <Runtime/TupleBuffer.hpp>
 #include <Sequencing/SequenceData.hpp>
+#include <StreamTableJoin/StreamTableJoinOperatorHandler.hpp>
+#include <StreamTableJoin/StreamTableJoinPhysicalOperator.hpp>
+#include <Time/Timestamp.hpp>
 #include <Util/Logger/LogLevel.hpp>
 #include <Util/Logger/Logger.hpp>
 #include <Util/Logger/impl/NesLogger.hpp>
+#include <Watermark/MultiOriginWatermarkProcessor.hpp>
 #include <fmt/format.h>
 #include <folly/Synchronized.h>
 #include <gtest/gtest.h>
@@ -270,6 +279,95 @@ TEST_F(EmitPhysicalOperatorTest, BasicTest)
     checkBufferAt(0, SequenceNumber::INITIAL, ChunkNumber::INITIAL, true);
     checkForDups();
     checkLastChunks();
+}
+
+TEST_F(EmitPhysicalOperatorTest, StreamTableJoinPublishesEOSWhenInputsCloseInReverseOrder)
+{
+    const OriginId streamOrigin{1};
+    const OriginId tableOrigin{2};
+    const OriginId outputOrigin{3};
+    const Timestamp eos{Timestamp::INFINITE_VALUE};
+    const auto joinHandlerId = getNextOperatorHandlerId();
+    const auto emitHandlerId = getNextOperatorHandlerId();
+    handlers.emplace(
+        joinHandlerId,
+        std::make_shared<StreamTableJoinOperatorHandler>(std::vector{tableOrigin}, std::vector{streamOrigin, tableOrigin}));
+    handlers.emplace(emitHandlerId, std::make_shared<EmitOperatorHandler>());
+
+    const QualifiedUnboundField streamField{Identifier::parse("stream_key"), DataType::Type::UINT32};
+    const QualifiedUnboundField tableField{Identifier::parse("table_key"), DataType::Type::UINT32};
+    const Schema<QualifiedUnboundField, Ordered> streamSchema{streamField};
+    const Schema<QualifiedUnboundField, Ordered> tableSchema{tableField};
+    const Schema<QualifiedUnboundField, Ordered> outputSchema{streamField, tableField};
+    auto streamRef = LowerSchemaProvider::lowerSchema(POOLED_BUFFER_SIZE, streamSchema, MemoryLayoutType::ROW_LAYOUT);
+    auto tableRef = LowerSchemaProvider::lowerSchema(POOLED_BUFFER_SIZE, tableSchema, MemoryLayoutType::ROW_LAYOUT);
+    StreamTableJoinPhysicalOperator join{
+        joinHandlerId,
+        ConstantBooleanValueFunction{true},
+        streamRef,
+        tableRef,
+        std::make_shared<DefaultPagedVectorTupleLayout>(streamSchema),
+        std::make_shared<DefaultPagedVectorTupleLayout>(tableSchema),
+        outputOrigin};
+    join.setChild(
+        EmitPhysicalOperator{
+            emitHandlerId, LowerSchemaProvider::lowerSchema(POOLED_BUFFER_SIZE, outputSchema, MemoryLayoutType::ROW_LAYOUT)});
+
+    run(
+        [&](ExecutionContext& streamCtx, RecordBuffer& streamInput)
+        {
+            const auto arena = streamCtx.pipelineMemoryProvider.arena.getArena();
+            const auto writeRow = [&](const TupleBufferRef& ref, RecordBuffer& input, const QualifiedUnboundField& field)
+            {
+                Record record;
+                record.write(field.getFullyQualifiedName(), VarVal(uint32_t{42}));
+                nautilus::val<uint64_t> index = 0;
+                EXPECT_TRUE(ref.writeRecord(index, input, record, streamCtx.pipelineMemoryProvider.bufferProvider).successful);
+                input.setNumRecords(1);
+                input.setWatermarkTs(nautilus::val<Timestamp>{Timestamp::INITIAL_VALUE});
+            };
+            writeRow(*streamRef, streamInput, streamField);
+            join.open(streamCtx, streamInput);
+            join.close(streamCtx, streamInput);
+
+            auto tableBuffer = createBuffer(SequenceNumber::INITIAL, ChunkNumber::INITIAL, true, tableOrigin);
+            RecordBuffer tableInput{BorrowedNautilusBuffer::from(&tableBuffer)};
+            ExecutionContext tableCtx{streamCtx.pipelineContext, arena};
+            writeRow(*tableRef, tableInput, tableField);
+            join.open(tableCtx, tableInput);
+            join.close(tableCtx, tableInput);
+
+            auto tableEnd = createBuffer(SequenceNumber::INITIAL + 1, ChunkNumber::INITIAL, true, tableOrigin);
+            auto streamEnd = createBuffer(SequenceNumber::INITIAL + 1, ChunkNumber::INITIAL, true, streamOrigin);
+            tableEnd.setWatermark(eos);
+            streamEnd.setWatermark(eos);
+            RecordBuffer tableEOS{BorrowedNautilusBuffer::from(&tableEnd)};
+            RecordBuffer streamEOS{BorrowedNautilusBuffer::from(&streamEnd)};
+            ExecutionContext tableEndCtx{streamCtx.pipelineContext, arena};
+            ExecutionContext streamEndCtx{streamCtx.pipelineContext, arena};
+            join.open(tableEndCtx, tableEOS);
+            join.open(streamEndCtx, streamEOS);
+            join.close(streamEndCtx, streamEOS);
+            join.close(tableEndCtx, tableEOS);
+        },
+        createBuffer(SequenceNumber::INITIAL, ChunkNumber::INITIAL, true, streamOrigin));
+
+    MultiOriginWatermarkProcessor downstream({outputOrigin});
+    size_t joinedRows = 0;
+    for (const auto& buffer : *buffers.rlock())
+    {
+        joinedRows += buffer.getNumberOfTuples();
+        if (downstream.updateWatermark(
+                buffer.getWatermark(),
+                SequenceData{buffer.getSequenceNumber(), buffer.getChunkNumber(), buffer.isLastChunk()},
+                buffer.getOriginId())
+            == eos)
+        {
+            EXPECT_EQ(joinedRows, 1);
+        }
+    }
+    EXPECT_EQ(joinedRows, 1);
+    EXPECT_EQ(downstream.getCurrentWatermark(), eos);
 }
 
 TEST_F(EmitPhysicalOperatorTest, ChunkNumberTest)
