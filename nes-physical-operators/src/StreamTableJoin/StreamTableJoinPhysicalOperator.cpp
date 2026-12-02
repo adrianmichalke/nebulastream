@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <DataTypes/UnboundSchema.hpp>
 #include <Interface/NautilusBuffer.hpp>
@@ -28,11 +29,11 @@
 #include <Runtime/TupleBuffer.hpp>
 #include <StreamTableJoin/StreamTableJoinOperatorHandler.hpp>
 #include <Time/Timestamp.hpp>
-#include <Util/Common.hpp>
 #include <Arena.hpp>
 #include <ExecutionContext.hpp>
 #include <OperatorState.hpp>
 #include <function.hpp>
+#include <static.hpp>
 
 namespace NES
 {
@@ -80,6 +81,8 @@ StreamTableJoinPhysicalOperator::StreamTableJoinPhysicalOperator(
     std::shared_ptr<TupleBufferRef> tableInputBufferRef,
     std::shared_ptr<PagedVectorTupleLayout> streamTupleLayout,
     std::shared_ptr<PagedVectorTupleLayout> tableTupleLayout,
+    std::vector<Record::RecordFieldIdentifier> streamPredicateFields,
+    std::vector<Record::RecordFieldIdentifier> tablePredicateFields,
     const OriginId outputOriginId)
     : operatorHandlerId(operatorHandlerId)
     , joinFunction(std::move(joinFunction))
@@ -89,8 +92,8 @@ StreamTableJoinPhysicalOperator::StreamTableJoinPhysicalOperator(
     , tableTupleLayout(std::move(tableTupleLayout))
     , streamInputFields(this->streamInputBufferRef->getAllFieldNames())
     , tableInputFields(this->tableInputBufferRef->getAllFieldNames())
-    , streamFields(getOrderedFieldNames(this->streamTupleLayout->getSchema()))
-    , tableFields(getOrderedFieldNames(this->tableTupleLayout->getSchema()))
+    , streamPredicateFields(std::move(streamPredicateFields))
+    , tablePredicateFields(std::move(tablePredicateFields))
     , outputOriginId(outputOriginId)
 {
 }
@@ -186,29 +189,30 @@ PagedVectorRef StreamTableJoinPhysicalOperator::getTableState(const ExecutionCon
 void StreamTableJoinPhysicalOperator::probeStreamRecord(
     ExecutionContext& executionCtx, const PagedVectorRef& tableState, const Record& streamRecord) const
 {
-    const auto numberOfTableRows = tableState.getNumberOfRecords();
-    for (nautilus::val<uint64_t> tableIndex = 0; tableIndex < numberOfTableRows; ++tableIndex)
+    Record streamPredicate;
+    for (const auto& field : nautilus::static_iterable(streamPredicateFields))
     {
-        auto tableRecord = tableState.at(tableIndex);
-        emitJoinedRecord(executionCtx, streamRecord, tableRecord);
+        streamPredicate.write(field, streamRecord.read(field));
+    }
+    for (auto tableRecord : tableState)
+    {
+        emitJoinedRecord(executionCtx, streamRecord, streamPredicate, tableRecord);
     }
 }
 
 void StreamTableJoinPhysicalOperator::emitJoinedRecord(
-    ExecutionContext& executionCtx, const Record& streamRecord, Record& tableRecord) const
+    ExecutionContext& executionCtx, const Record& streamRecord, const Record& streamPredicate, Record& tableRecord) const
 {
-    Record joinedRecord;
-    for (const auto& field : nautilus::static_iterable(streamFields))
+    Record predicateRecord = streamPredicate;
+    for (const auto& field : nautilus::static_iterable(tablePredicateFields))
     {
-        joinedRecord.write(field, streamRecord.read(field));
-    }
-    for (const auto& field : nautilus::static_iterable(tableFields))
-    {
-        joinedRecord.write(field, tableRecord.read(field));
+        predicateRecord.write(field, tableRecord.read(field));
     }
 
-    if (joinFunction.execute(joinedRecord, executionCtx.pipelineMemoryProvider.arena))
+    if (joinFunction.execute(predicateRecord, executionCtx.pipelineMemoryProvider.arena))
     {
+        Record joinedRecord = streamRecord;
+        joinedRecord.reassignFields(tableRecord);
         executeChild(executionCtx, joinedRecord);
     }
 }

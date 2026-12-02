@@ -308,6 +308,8 @@ TEST_F(EmitPhysicalOperatorTest, StreamTableJoinPublishesEOSWhenInputsCloseInRev
         tableRef,
         std::make_shared<DefaultPagedVectorTupleLayout>(streamSchema),
         std::make_shared<DefaultPagedVectorTupleLayout>(tableSchema),
+        {},
+        {},
         outputOrigin};
     join.setChild(
         EmitPhysicalOperator{

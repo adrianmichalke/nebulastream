@@ -18,12 +18,16 @@
 #include <optional>
 #include <ranges>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include <Functions/FieldAccessLogicalFunction.hpp>
 #include <Functions/FunctionProvider.hpp>
 #include <Interface/BufferRef/LowerSchemaProvider.hpp>
 #include <Interface/PagedVector/PagedVectorRef.hpp>
+#include <Interface/Record.hpp>
+#include <Iterators/BFSIterator.hpp>
 #include <LoweringRules/AbstractLoweringRule.hpp>
 #include <Operators/LogicalOperator.hpp>
 #include <Operators/StreamTableJoinLogicalOperator.hpp>
@@ -33,6 +37,7 @@
 #include <Traits/MemoryLayoutTypeTrait.hpp>
 #include <Traits/OutputOriginIdsTrait.hpp>
 #include <Traits/TraitSet.hpp>
+#include <Util/Common.hpp>
 #include <Util/SchemaFactory.hpp>
 #include <ErrorHandling.hpp>
 #include <PhysicalOperator.hpp>
@@ -63,8 +68,24 @@ LoweringRuleResultSubgraph LowerToPhysicalStreamTableJoin::apply(LogicalOperator
         | std::views::transform([](const auto& child)
                                 { return child.getTraitSet().template get<FieldMappingTrait>()->getUnderlying() | std::views::all; })
         | std::views::join | std::views::common | std::ranges::to<std::unordered_map>();
-    auto physicalJoinFunction
-        = QueryCompilation::FunctionProvider::lowerFunction(join->getJoinFunction(), FieldMappingTrait{std::move(combinedMappings)});
+    const FieldMappingTrait fieldMapping{std::move(combinedMappings)};
+    const auto joinFunction = join->getJoinFunction();
+    auto physicalJoinFunction = QueryCompilation::FunctionProvider::lowerFunction(joinFunction, fieldMapping);
+
+    std::unordered_set<Record::RecordFieldIdentifier> predicateFields;
+    for (const auto& function : BFSRange(joinFunction))
+    {
+        if (const auto access = function.tryGetAs<FieldAccessLogicalFunction>())
+        {
+            predicateFields.insert(fieldMapping.getMapping(access.value()->getField().unbound()).value());
+        }
+    }
+    const auto fieldsInPredicate = [&predicateFields](const auto& schema)
+    {
+        return getOrderedFieldNames(schema)
+            | std::views::filter([&predicateFields](const auto& field) { return predicateFields.contains(field); })
+            | std::ranges::to<std::vector>();
+    };
 
     auto streamTupleLayout = std::make_shared<DefaultPagedVectorTupleLayout>(streamSchema);
     auto tableTupleLayout = std::make_shared<DefaultPagedVectorTupleLayout>(tableSchema);
@@ -98,6 +119,8 @@ LoweringRuleResultSubgraph LowerToPhysicalStreamTableJoin::apply(LogicalOperator
             std::move(tableInputBufferRef),
             std::move(streamTupleLayout),
             std::move(tableTupleLayout),
+            fieldsInPredicate(streamSchema),
+            fieldsInPredicate(tableSchema),
             outputOrigin},
         outputSchema,
         outputSchema,

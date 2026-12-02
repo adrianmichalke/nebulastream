@@ -39,6 +39,8 @@ public:
         std::shared_ptr<TupleBufferRef> tableInputBufferRef,
         std::shared_ptr<PagedVectorTupleLayout> streamTupleLayout,
         std::shared_ptr<PagedVectorTupleLayout> tableTupleLayout,
+        std::vector<Record::RecordFieldIdentifier> streamPredicateFields,
+        std::vector<Record::RecordFieldIdentifier> tablePredicateFields,
         OriginId outputOriginId = nullptr);
 
     void open(ExecutionContext& executionCtx, RecordBuffer& recordBuffer) const override;
@@ -52,7 +54,8 @@ private:
     void processTableRecord(ExecutionContext& executionCtx, Record& record) const;
     [[nodiscard]] PagedVectorRef getTableState(const ExecutionContext& executionCtx) const;
     void probeStreamRecord(ExecutionContext& executionCtx, const PagedVectorRef& tableState, const Record& streamRecord) const;
-    void emitJoinedRecord(ExecutionContext& executionCtx, const Record& streamRecord, Record& tableRecord) const;
+    void
+    emitJoinedRecord(ExecutionContext& executionCtx, const Record& streamRecord, const Record& streamPredicate, Record& tableRecord) const;
     void releasePending(ExecutionContext& executionCtx) const;
     void emitOutputWatermark(
         const ExecutionContext& executionCtx,
@@ -67,8 +70,8 @@ private:
     std::shared_ptr<PagedVectorTupleLayout> tableTupleLayout;
     std::vector<Record::RecordFieldIdentifier> streamInputFields;
     std::vector<Record::RecordFieldIdentifier> tableInputFields;
-    std::vector<Record::RecordFieldIdentifier> streamFields;
-    std::vector<Record::RecordFieldIdentifier> tableFields;
+    std::vector<Record::RecordFieldIdentifier> streamPredicateFields;
+    std::vector<Record::RecordFieldIdentifier> tablePredicateFields;
     OriginId outputOriginId;
     std::optional<PhysicalOperator> child;
 };
