@@ -3,7 +3,7 @@
     you may not use this file except in compliance with the License.
     You may obtain a copy of the License at
 
-       http://www.apache.org/licenses/LICENSE-2.0
+        https://www.apache.org/licenses/LICENSE-2.0
 
     Unless required by applicable law or agreed to in writing, software
     distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -24,20 +25,22 @@
 
 #include <Functions/FieldAccessLogicalFunction.hpp>
 #include <Functions/FunctionProvider.hpp>
+#include <Identifiers/Identifiers.hpp>
 #include <Interface/BufferRef/LowerSchemaProvider.hpp>
 #include <Interface/PagedVector/PagedVectorRef.hpp>
 #include <Interface/Record.hpp>
 #include <Iterators/BFSIterator.hpp>
 #include <LoweringRules/AbstractLoweringRule.hpp>
 #include <Operators/LogicalOperator.hpp>
+#include <Operators/LogicalOperatorFwd.hpp>
 #include <Operators/StreamTableJoinLogicalOperator.hpp>
+#include <Runtime/Execution/OperatorHandler.hpp>
 #include <StreamTableJoin/StreamTableJoinOperatorHandler.hpp>
 #include <StreamTableJoin/StreamTableJoinPhysicalOperator.hpp>
 #include <Traits/FieldMappingTrait.hpp>
 #include <Traits/MemoryLayoutTypeTrait.hpp>
 #include <Traits/OutputOriginIdsTrait.hpp>
 #include <Traits/TraitSet.hpp>
-#include <Util/Common.hpp>
 #include <Util/SchemaFactory.hpp>
 #include <ErrorHandling.hpp>
 #include <PhysicalOperator.hpp>
@@ -49,20 +52,26 @@ namespace NES
 LoweringRuleResultSubgraph LowerToPhysicalStreamTableJoin::apply(LogicalOperator logicalOperator)
 {
     const auto join = logicalOperator.getAs<StreamTableJoinLogicalOperator>();
-    const auto children = join->getBothChildren();
+    const auto [streamChild, tableChild] = join->getBothChildren();
     const auto memoryLayout = join->getTraitSet().get<MemoryLayoutTypeTrait>()->memoryLayout;
     const auto outputSchema = createPhysicalOutputSchema(join->getTraitSet());
-    const auto streamSchema = createPhysicalOutputSchema(children[0].getTraitSet());
-    const auto tableSchema = createPhysicalOutputSchema(children[1].getTraitSet());
+    const auto streamSchema = createPhysicalOutputSchema(streamChild.getTraitSet());
+    const auto tableSchema = createPhysicalOutputSchema(tableChild.getTraitSet());
     const auto outputOrigins = join->getTraitSet().get<OutputOriginIdsTrait>();
     PRECONDITION(std::ranges::size(*outputOrigins) == 1, "Stream-table join expects one output origin");
-    const auto outputOrigin = (*outputOrigins)[0];
+    const auto firstOutputOrigin = outputOrigins->begin();
+    if (firstOutputOrigin == outputOrigins->end())
+    {
+        throw std::out_of_range("Stream-table join expects one output origin");
+    }
+    const auto outputOrigin = *firstOutputOrigin;
 
-    const auto streamOriginsTrait = children[0].getTraitSet().get<OutputOriginIdsTrait>();
+    const auto streamOriginsTrait = streamChild.getTraitSet().get<OutputOriginIdsTrait>();
     const auto streamOrigins = *streamOriginsTrait | std::ranges::to<std::vector<OriginId>>();
-    const auto tableOriginsTrait = children[1].getTraitSet().get<OutputOriginIdsTrait>();
+    const auto tableOriginsTrait = tableChild.getTraitSet().get<OutputOriginIdsTrait>();
     const auto tableOrigins = *tableOriginsTrait | std::ranges::to<std::vector<OriginId>>();
-    PRECONDITION(!streamOrigins.empty() && !tableOrigins.empty(), "Stream-table join inputs require origins");
+    PRECONDITION(!streamOrigins.empty(), "Stream-table join requires a stream origin");
+    PRECONDITION(!tableOrigins.empty(), "Stream-table join requires a table origin");
 
     auto combinedMappings = join->getChildren()
         | std::views::transform([](const auto& child)
@@ -77,7 +86,12 @@ LoweringRuleResultSubgraph LowerToPhysicalStreamTableJoin::apply(LogicalOperator
     {
         if (const auto access = function.tryGetAs<FieldAccessLogicalFunction>())
         {
-            predicateFields.insert(fieldMapping.getMapping(access.value()->getField().unbound()).value());
+            const auto mappedField = fieldMapping.getMapping(access.value()->getField().unbound());
+            if (!mappedField.has_value())
+            {
+                throw std::bad_optional_access{};
+            }
+            predicateFields.insert(mappedField.value());
         }
     }
     const auto fieldsInPredicate = [&predicateFields](const auto& schema)

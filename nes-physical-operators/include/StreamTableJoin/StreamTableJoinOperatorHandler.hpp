@@ -3,7 +3,7 @@
     you may not use this file except in compliance with the License.
     You may obtain a copy of the License at
 
-       http://www.apache.org/licenses/LICENSE-2.0
+        https://www.apache.org/licenses/LICENSE-2.0
 
     Unless required by applicable law or agreed to in writing, software
     distributed under the License is distributed on an "AS IS" BASIS,
@@ -15,13 +15,13 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
 
 #include <Identifiers/Identifiers.hpp>
 #include <Runtime/Execution/OperatorHandler.hpp>
+#include <Runtime/QueryTerminationType.hpp>
 #include <Runtime/TupleBuffer.hpp>
 #include <Sequencing/SequenceData.hpp>
 #include <Time/Timestamp.hpp>
@@ -32,12 +32,6 @@ namespace NES
 class AbstractBufferProvider;
 class PipelineExecutionContext;
 
-/// Shared state for the two input pipelines of a stream-table join.
-///
-/// State access is intentionally serialized in the first implementation. This
-/// makes insertion, watermark advancement and pending-row release one atomic
-/// operation. The state representation can later be replaced by partitioned
-/// hash indexes without changing the physical operators' protocol.
 class StreamTableJoinOperatorHandler final : public OperatorHandler
 {
 public:

@@ -1,5 +1,3 @@
-# name: join/StreamTableJoin.test
-# description: Bounded stream-table inner join
 # groups: [Join, StreamTableJoin]
 
 GlobalConfiguration worker.query_engine.number_of_worker_threads: [1, 4]
@@ -58,7 +56,6 @@ CREATE SINK composite_result(
     lookup_value UINT64 NOT NULL
 ) TYPE File;
 
-# Join predicates can contain multiple equality keys; state remains a growing multimap semantically.
 SELECT *
 FROM (SELECT * FROM composite_events)
 INNER JOIN TABLE (SELECT * FROM composite_lookup)

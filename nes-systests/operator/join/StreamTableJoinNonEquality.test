@@ -1,5 +1,3 @@
-# name: join/StreamTableJoinNonEquality.test
-# description: Non-equality and expression predicates for the nested-loop stream-table join
 # groups: [Join, StreamTableJoin]
 
 GlobalConfiguration worker.query_engine.number_of_worker_threads: [1, 4]

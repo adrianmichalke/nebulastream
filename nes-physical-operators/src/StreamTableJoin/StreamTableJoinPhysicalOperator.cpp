@@ -3,7 +3,7 @@
     you may not use this file except in compliance with the License.
     You may obtain a copy of the License at
 
-       http://www.apache.org/licenses/LICENSE-2.0
+        https://www.apache.org/licenses/LICENSE-2.0
 
     Unless required by applicable law or agreed to in writing, software
     distributed under the License is distributed on an "AS IS" BASIS,
@@ -21,19 +21,29 @@
 #include <vector>
 
 #include <DataTypes/UnboundSchema.hpp>
+#include <Functions/PhysicalFunction.hpp>
+#include <Identifiers/Identifiers.hpp>
+#include <Interface/BufferRef/TupleBufferRef.hpp>
+#include <Interface/NESStrongTypeRef.hpp>
 #include <Interface/NautilusBuffer.hpp>
 #include <Interface/PagedVector/PagedVectorRef.hpp>
+#include <Interface/Record.hpp>
 #include <Interface/RecordBuffer.hpp>
+#include <Interface/TimestampRef.hpp>
 #include <Runtime/AbstractBufferProvider.hpp>
 #include <Runtime/Execution/OperatorHandler.hpp>
 #include <Runtime/TupleBuffer.hpp>
+#include <Sequencing/SequenceData.hpp>
 #include <StreamTableJoin/StreamTableJoinOperatorHandler.hpp>
 #include <Time/Timestamp.hpp>
 #include <Arena.hpp>
 #include <ExecutionContext.hpp>
 #include <OperatorState.hpp>
+#include <PhysicalOperator.hpp>
 #include <function.hpp>
 #include <static.hpp>
+#include <val_arith.hpp>
+#include <val_bool.hpp>
 
 namespace NES
 {
@@ -44,7 +54,7 @@ struct StreamTableJoinOutputState final : OperatorState
 {
     explicit StreamTableJoinOutputState(const nautilus::val<Timestamp>& watermark) : watermark(watermark) { }
 
-    const nautilus::val<Timestamp> watermark;
+    nautilus::val<Timestamp> watermark;
 };
 
 uint64_t getPublishedOutputWatermark(OperatorHandler* handler)

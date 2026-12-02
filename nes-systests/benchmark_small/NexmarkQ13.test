@@ -1,5 +1,3 @@
-# name: benchmark_small/NexmarkQ13.test
-# description: Nexmark Q13 on the first five seconds of Flink bids and their lookup key range
 # groups: [benchmark, benchmark_small, Nexmark, Join, StreamTableJoin]
 
 CREATE LOGICAL SOURCE bid(

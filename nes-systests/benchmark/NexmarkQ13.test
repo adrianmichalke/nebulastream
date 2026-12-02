@@ -1,5 +1,3 @@
-# name: benchmark/NexmarkQ13.test
-# description: Nexmark Q13 bounded side-input join checked against the full Flink 1.20 result
 # groups: [large, benchmark, Nexmark, Join, StreamTableJoin]
 
 CREATE LOGICAL SOURCE bid(

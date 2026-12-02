@@ -1,7 +1,4 @@
-# name: join/StreamTableJoinStress.test
-# description: Multi-origin and nested stream-table join concurrency stress tests
 # groups: [Join, StreamTableJoin, Concurrency, LongRunning]
-# Oracle: DuckDB joins over the attached CSV files, with UNION ALL copies matching physical-source expansion.
 
 GlobalConfiguration worker.query_engine.number_of_worker_threads: [4, 8]
 GlobalConfiguration worker.default_query_execution.operator_buffer_size: [1024]
@@ -39,7 +36,6 @@ ATTACH FILE small/nexmark/bid_5K.csv
 
 CREATE SINK stress_checksum(signature UINT64 NOT NULL) TYPE Checksum;
 
-# Multi-origin EOS-only release: 3 stream origins and 4 table origins.
 SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts * UINT64(101)
        + lookup_value * UINT64(17) + lookup_ts AS signature
 FROM (
@@ -55,8 +51,6 @@ INTO stress_checksum;
 ----
 64704 41227560
 
-# A single 165-row table origin reaches EOS while three 10K-row stream origins are
-# still active. Later stream buffers must probe immediately after table completion.
 SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts * UINT64(101)
        + early_ts + early_bidder * UINT64(17) + early_price AS signature
 FROM (
@@ -72,7 +66,6 @@ INTO stress_checksum;
 ----
 9651 6670881
 
-# Composite predicate with many probes but very few matches.
 SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts * UINT64(101)
        + lookup_value * UINT64(17) + lookup_ts AS signature
 FROM (
@@ -88,7 +81,6 @@ INTO stress_checksum;
 ----
 12 7644
 
-# Nested EOS-only joins exercise EOS propagation from the inner join into the outer stream side.
 SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts * UINT64(101)
        + lookup_value * UINT64(1009) + lookup_ts * UINT64(101)
        + third_value * UINT64(17) + third_ts AS signature
@@ -113,8 +105,6 @@ INTO stress_checksum;
 ----
 124800 79306224
 
-# Nested table-side joins exercise completion and synthetic EOS propagation from an inner join
-# into the table input of an outer join.
 SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts * UINT64(101)
        + lookup_value * UINT64(1009) + lookup_ts * UINT64(101)
        + third_value * UINT64(17) + third_ts AS signature

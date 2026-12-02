@@ -43,6 +43,7 @@
 #include <Interface/PagedVector/PagedVectorRef.hpp>
 #include <Interface/Record.hpp>
 #include <Interface/RecordBuffer.hpp>
+#include <Interface/TimestampRef.hpp>
 #include <Runtime/AbstractBufferProvider.hpp>
 #include <Runtime/Allocator/NesDefaultMemoryAllocator.hpp>
 #include <Runtime/BufferManager.hpp>
@@ -69,6 +70,7 @@
 #include <ErrorHandling.hpp>
 #include <ExecutionContext.hpp>
 #include <PipelineExecutionContext.hpp>
+#include <val_arith.hpp>
 
 namespace NES
 {
@@ -321,8 +323,9 @@ TEST_F(EmitPhysicalOperatorTest, StreamTableJoinPublishesEOSWhenInputsCloseInRev
             const auto arena = streamCtx.pipelineMemoryProvider.arena.getArena();
             const auto writeRow = [&](const TupleBufferRef& ref, RecordBuffer& input, const QualifiedUnboundField& field)
             {
+                constexpr uint32_t joinKey = 42;
                 Record record;
-                record.write(field.getFullyQualifiedName(), VarVal(uint32_t{42}));
+                record.write(field.getFullyQualifiedName(), VarVal(joinKey));
                 nautilus::val<uint64_t> index = 0;
                 EXPECT_TRUE(ref.writeRecord(index, input, record, streamCtx.pipelineMemoryProvider.bufferProvider).successful);
                 input.setNumRecords(1);
@@ -354,7 +357,7 @@ TEST_F(EmitPhysicalOperatorTest, StreamTableJoinPublishesEOSWhenInputsCloseInRev
         },
         createBuffer(SequenceNumber::INITIAL, ChunkNumber::INITIAL, true, streamOrigin));
 
-    MultiOriginWatermarkProcessor downstream({outputOrigin});
+    const MultiOriginWatermarkProcessor downstream({outputOrigin});
     size_t joinedRows = 0;
     for (const auto& buffer : *buffers.rlock())
     {
