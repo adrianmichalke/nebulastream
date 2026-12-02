@@ -56,6 +56,7 @@ TupleBuffer* getPendingBuffer(OperatorHandler* handler, AbstractBufferProvider* 
 {
     return dynamic_cast<StreamTableJoinOperatorHandler&>(*handler).getOrCreatePendingBuffer(bufferProvider, tupleSize);
 }
+
 }
 
 StreamTableJoinPhysicalOperator::StreamTableJoinPhysicalOperator(
