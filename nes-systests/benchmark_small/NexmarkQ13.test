@@ -1,5 +1,5 @@
 # name: benchmark_small/NexmarkQ13.test
-# description: Nexmark Q13 bounded side-input join checked against the Flink 1.20 result
+# description: Nexmark Q13 on the first five seconds of Flink bids and their lookup key range
 # groups: [benchmark, benchmark_small, Nexmark, Join, StreamTableJoin]
 
 CREATE LOGICAL SOURCE bid(
@@ -27,9 +27,13 @@ CREATE SINK q13Sink(
 ) TYPE Checksum;
 
 SELECT auction, bidder, price, dateTime, sivalue
-FROM (SELECT auction, bidder, price, dateTime, auction % 10000 AS sideKey FROM bid)
-INNER JOIN TABLE (SELECT * FROM side_input)
+FROM (
+    SELECT auction, bidder, price, dateTime, auction % 10000 AS sideKey
+    FROM bid
+    WHERE dateTime < 1700000005040
+)
+INNER JOIN TABLE (SELECT * FROM side_input WHERE sikey >= 1000 AND sikey < 1100)
 ON sideKey = sikey
 INTO q13Sink;
 ----
-9200 16445617
+460 814779

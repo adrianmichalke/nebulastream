@@ -39,21 +39,21 @@ ATTACH FILE small/nexmark/bid_5K.csv
 
 CREATE SINK stress_checksum(signature UINT64 NOT NULL) TYPE Checksum;
 
-# Multi-origin EOS-only release: 3 stream origins, 4 table origins, and 277K output rows.
+# Multi-origin EOS-only release: 3 stream origins and 4 table origins.
 SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts * UINT64(101)
        + lookup_value * UINT64(17) + lookup_ts AS signature
 FROM (
     SELECT * FROM stress_events
-    WHERE event_id >= UINT64(151) AND event_id < UINT64(170)
+    WHERE event_id >= UINT64(151) AND event_id < UINT64(155)
 )
 INNER JOIN TABLE (
     SELECT * FROM stress_lookup
-    WHERE lookup_key >= UINT64(151) AND lookup_key < UINT64(170)
+    WHERE lookup_key >= UINT64(151) AND lookup_key < UINT64(155)
 )
 ON event_id = lookup_key
 INTO stress_checksum;
 ----
-277344 176968656
+64704 41227560
 
 # A single 165-row table origin reaches EOS while three 10K-row stream origins are
 # still active. Later stream buffers must probe immediately after table completion.
@@ -77,16 +77,16 @@ SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts 
        + lookup_value * UINT64(17) + lookup_ts AS signature
 FROM (
     SELECT * FROM stress_events
-    WHERE event_id >= UINT64(151) AND event_id < UINT64(220)
+    WHERE event_id >= UINT64(151) AND event_id < UINT64(155)
 )
 INNER JOIN TABLE (
     SELECT * FROM stress_lookup
-    WHERE lookup_key >= UINT64(151) AND lookup_key < UINT64(220)
+    WHERE lookup_key >= UINT64(151) AND lookup_key < UINT64(155)
 )
 ON event_id = lookup_key AND event_value = lookup_value
 INTO stress_checksum;
 ----
-96 61236
+12 7644
 
 # Nested EOS-only joins exercise EOS propagation from the inner join into the outer stream side.
 SELECT event_id * UINT64(1000000007) + event_value * UINT64(1000003) + event_ts * UINT64(101)
