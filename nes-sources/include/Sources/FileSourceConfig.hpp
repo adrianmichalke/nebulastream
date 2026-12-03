@@ -16,6 +16,7 @@
 
 #include <expected>
 #include <filesystem>
+#include <Sources/SourceBoundedness.hpp>
 #include <ErrorHandling.hpp>
 
 namespace NES
@@ -28,5 +29,7 @@ struct FileSourceConfig
     std::filesystem::path filePath;
 
     static std::expected<FileSourceConfig, Exception> fromConfig(const InstantiatedConfig& config);
+
+    [[nodiscard]] static constexpr SourceBoundedness getBoundedness(const FileSourceConfig&) { return SourceBoundedness::Bounded; }
 };
 }
